@@ -1,0 +1,22 @@
+# Dataset
+dataset/
+chest_xray/
+
+# Model weights (too large for GitHub)
+*.pth
+models/
+
+# Virtual environment
+venv/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# OS
+.DS_Store
+Thumbs.db
