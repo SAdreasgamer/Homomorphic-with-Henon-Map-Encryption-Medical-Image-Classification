@@ -165,6 +165,12 @@ def main():
     print(f"{'='*60}")
     print(classification_report(y_true, y_pred, target_names=CLASS_NAMES))
     print(f"Overall Accuracy: {accuracy_score(y_true, y_pred):.4f}")
+    
+    unique, counts = np.unique(y_pred, return_counts=True)
+    pred_counts = dict(zip(unique, counts))
+    print(f"\nPrediction Counts:")
+    for idx, count in pred_counts.items():
+        print(f"  - {CLASS_NAMES[idx]}: {count}")
 
     # Confusion matrix
     os.makedirs("outputs", exist_ok=True)

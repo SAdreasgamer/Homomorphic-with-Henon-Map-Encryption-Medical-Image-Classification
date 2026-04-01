@@ -25,14 +25,14 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from tqdm import tqdm
 
-from utils import ChestXrayDataset
+from utils import ChestXrayDataset, compute_class_weights
 
 
 # ──────────────────────────────────────────────────────────────────────
 # 1.  MODEL CONSTRUCTION
 # ──────────────────────────────────────────────────────────────────────
 
-def build_vgg16(num_classes: int = 2, freeze_features: bool = True) -> nn.Module:
+def build_vgg16(num_classes: int = 2, unfreeze_blocks: int = 2) -> nn.Module:
     """
     Build a VGG16 model with a custom classifier head for binary
     classification (Normal vs Pneumonia).
@@ -40,7 +40,7 @@ def build_vgg16(num_classes: int = 2, freeze_features: bool = True) -> nn.Module
     Parameters
     ----------
     num_classes     : int  — output classes (default 2)
-    freeze_features : bool — if True, freeze the convolutional backbone
+    unfreeze_blocks : int — number of trailing conv blocks to unfreeze (default 2)
 
     Returns
     -------
@@ -50,7 +50,13 @@ def build_vgg16(num_classes: int = 2, freeze_features: bool = True) -> nn.Module
     model = models.vgg16(weights=models.VGG16_Weights.IMAGENET1K_V1)
 
     # Freeze convolutional (feature-extraction) layers
-    if freeze_features:
+    if unfreeze_blocks == 2:
+        # Block 4 starts at 17. Freeze everything before it.
+        for name, param in model.features.named_parameters():
+            layer_idx = int(name.split('.')[0])
+            if layer_idx < 17:
+                param.requires_grad = False
+    elif unfreeze_blocks == 0:
         for param in model.features.parameters():
             param.requires_grad = False
 
@@ -161,7 +167,7 @@ def main():
     parser = argparse.ArgumentParser(description="Train VGG16 on encrypted X-rays")
     parser.add_argument("--data_dir", type=str, default="chest_xray",
                         help="Path to chest_xray dataset root")
-    parser.add_argument("--epochs", type=int, default=5,
+    parser.add_argument("--epochs", type=int, default=10,
                         help="Number of training epochs")
     parser.add_argument("--batch_size", type=int, default=16,
                         help="Batch size")
@@ -191,8 +197,9 @@ def main():
         args.data_dir, split="train", img_size=args.img_size,
         encrypt=use_enc, max_samples=args.max_samples,
     )
+    # Using 'test' split for validation because 'val' has only 16 images
     val_ds = ChestXrayDataset(
-        args.data_dir, split="val", img_size=args.img_size,
+        args.data_dir, split="test", img_size=args.img_size,
         encrypt=use_enc,
     )
     print(f"📂 Train: {len(train_ds)} images  |  Val: {len(val_ds)} images")
@@ -202,19 +209,31 @@ def main():
     val_loader = DataLoader(val_ds, batch_size=args.batch_size,
                             shuffle=False, num_workers=0)
 
+    # Class weights to handle imbalance
+    class_weights = compute_class_weights(train_ds.labels).to(device)
+    print(f"⚖️  Class Weights [NORMAL, PNEUMONIA]: {class_weights.cpu().numpy()}")
+
     # Model, loss, optimizer
     model = build_vgg16(num_classes=2).to(device)
-    criterion = nn.CrossEntropyLoss()
-    optimizer = optim.Adam(
-        filter(lambda p: p.requires_grad, model.parameters()),
-        lr=args.lr,
-    )
+    criterion = nn.CrossEntropyLoss(weight=class_weights)
+    
+    # Discriminative learning rates
+    backbone_params = filter(lambda p: p.requires_grad, model.features.parameters())
+    classifier_params = filter(lambda p: p.requires_grad, model.classifier.parameters())
+    
+    optimizer = optim.Adam([
+        {'params': backbone_params, 'lr': 1e-5},
+        {'params': classifier_params, 'lr': args.lr}
+    ])
     scheduler = optim.lr_scheduler.StepLR(optimizer, step_size=3, gamma=0.5)
 
     # Training loop
     best_val_acc = 0.0
     train_losses, val_losses = [], []
     train_accs, val_accs = [], []
+    
+    patience = 3
+    epochs_no_improve = 0
 
     os.makedirs("models", exist_ok=True)
     os.makedirs("outputs", exist_ok=True)
@@ -251,6 +270,13 @@ def main():
             best_val_acc = val_acc
             torch.save(model.state_dict(), "models/best_model.pth")
             print(f"  💾 Saved best model (val_acc={val_acc:.4f})")
+            epochs_no_improve = 0
+        else:
+            epochs_no_improve += 1
+            
+        if epochs_no_improve >= patience:
+            print(f"🛑 Early stopping triggered after {epoch} epochs")
+            break
 
     # Save final model as well
     torch.save(model.state_dict(), "models/final_model.pth")

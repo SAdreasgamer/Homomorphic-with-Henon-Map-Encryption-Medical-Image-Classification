@@ -64,6 +64,15 @@ def load_image_paths(root_dir: str, split: str = "train") -> Tuple[List[str], Li
                 labels.append(CLASS_TO_IDX[cls_name])
     return paths, labels
 
+def compute_class_weights(labels: List[int], num_classes: int = 2) -> torch.Tensor:
+    """Compute balanced class weights for CrossEntropyLoss."""
+    class_counts = np.bincount(labels, minlength=num_classes)
+    class_counts = np.maximum(class_counts, 1) # Avoid division by zero
+    total = len(labels)
+    # Weight = total / (num_classes * class_count)
+    weights = total / (num_classes * class_counts.astype(np.float32))
+    return torch.tensor(weights, dtype=torch.float32)
+
 
 # ──────────────────────────────────────────────────────────────────────
 # 2.  PYTORCH DATASET WITH ON-THE-FLY ENCRYPTION
@@ -95,6 +104,13 @@ class ChestXrayDataset(Dataset):
         self.henon_params = henon_params or {"a": 1.4, "b": 0.3, "x0": 0.1, "y0": 0.1}
 
         self.paths, self.labels = load_image_paths(root_dir, split)
+        self.split = split
+        self.augment = transforms.Compose([
+            transforms.RandomHorizontalFlip(),
+            transforms.RandomRotation(10),
+            transforms.ColorJitter(brightness=0.2, contrast=0.2),
+            transforms.RandomAffine(degrees=0, translate=(0.1, 0.1)),
+        ])
 
         # Optional: limit dataset size for fast experimentation
         if max_samples is not None:
@@ -114,6 +130,10 @@ class ChestXrayDataset(Dataset):
         # Load and resize
         img = Image.open(self.paths[idx]).convert("RGB")
         img = img.resize((self.img_size, self.img_size), Image.BILINEAR)
+        
+        if self.split == 'train':
+            img = self.augment(img)
+
         img_np = np.array(img, dtype=np.uint8)  # (H, W, 3)
 
         if self.encrypt:
